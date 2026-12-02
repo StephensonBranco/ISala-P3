@@ -1,4 +1,4 @@
-# Segredos (o .env.example deve ir para o repositório)
+# Segredos
 .env
 *.env
 !.env.example
@@ -6,26 +6,16 @@
 # Dependências
 node_modules/
 
-# Gerados pelo servidor: fotos enviadas (perfis e salas) e e-mails do modo de desenvolvimento
+# Arquivos gerados pelo servidor (fotos enviadas e e-mails de desenvolvimento)
 backend/uploads/
 backend/logs/
-
-# Logs
-*.log
-npm-debug.log*
 
 # Backups e dumps do banco
 *.backup
 *.dump
-*.sql.bak
 
-# Sistema operacional
+# Sistema e editores
 .DS_Store
 Thumbs.db
-
-# Editores
 .vscode/
 .idea/
-*.swp
-
-iSala · Passo a passo para rodar o sistema.md
