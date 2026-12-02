@@ -1,636 +1,574 @@
-/*
- * Sessão do aluno e fluxo de fotos/transferência.
- * Carregado por último: usa e complementa o que está em app.js e extras.js.
- */
+/* ==========================================================================
+   iSala · sessão do aluno, fotos, transferência de chave, conta e avisos
+   - Sessão ativa: foto de abertura com lembretes (RF10), devolução, transferência (RF09)
+   - Verificação periódica de prazos: alertas de 2h (RF07), lembretes de foto (RF10)
+   - Conta: perfil e foto (RF22), senha, penalidades (RF20), histórico (RF18), cancelamento (RF13)
+   - Central de avisos (RF14)
+   Carregado por último: desenha a primeira tela.
+   ========================================================================== */
 
 // ---------------------------------------------------------------------------
-// Regras de sessão e lembretes
+// Regras da sessão
 // ---------------------------------------------------------------------------
 
-const INTERVALO_LEMBRETE = 5 * 60 * 1000; // um lembrete a cada 5 minutos
-const MAX_LEMBRETES = 6; // depois de 6 lembretes a secretaria é alertada
-const PRAZO_DEVOLUCAO = 30 * 60 * 1000; // devolução até 30 min após o fim da reserva
+// Sessão ativa = chave com o aluno e ainda não devolvida (no máximo uma por aluno)
+const sessaoAtiva = (u) => db.reqs.find((x) => x.user === u.id && x.status === "aprovada" && x.out && !x.retAt);
 
-// Sessão ativa = chave retirada e ainda não devolvida. Só existe uma por aluno.
-const sessaoAtiva = (u) =>
-  db.reqs.find((x) => x.user === u.id && x.status === "aprovada" && x.out && !x.ret);
-
-// A partir de quando o aluno é cobrado pela foto de abertura (aprovação ou início da reserva).
-const inicioCobranca = (x) =>
-  x.type === "reserva"
-    ? Math.max(x.apAt || x.at, ts(x.date, x.start))
-    : x.apAt || x.start || x.at;
-
-// Lembretes já disparados (0 a 6) contando a partir do instante t.
-const lembretesDesde = (t) =>
-  Math.max(0, Math.min(MAX_LEMBRETES, Math.floor((Date.now() - t) / INTERVALO_LEMBRETE)));
-
-// Lembretes da foto de abertura (pedido aprovado, chave ainda não retirada).
-const lembretesAbertura = (x) =>
-  x.status === "aprovada" && !x.out ? lembretesDesde(inicioCobranca(x)) : 0;
-
-const reservaExpirada = (x) =>
-  x.type === "reserva" && Date.now() > ts(x.date, x.end) + PRAZO_DEVOLUCAO;
-
-// Transferências concluídas em que o aluno ainda precisa mandar a foto da sala.
-const fotosDeTransferencia = (u) =>
-  db.reqs.flatMap((x) =>
-    (x.hist || []).filter((h) => h.from === u.id && h.st === "foto").map((h) => ({ x, h })),
-  );
-
-// Itens aguardando decisão na aba Devoluções da secretaria.
-const pendDev = () =>
-  db.reqs.filter((r) => r.ret === "pendente").length +
-  db.reqs.reduce((n, x) => n + (x.hist || []).filter((h) => h.st === "pend").length, 0);
-
-const quando = (x) =>
-  x.type === "reserva"
-    ? `${x.date.split("-").reverse().join("/")} ${x.start}–${x.end}`
-    : "Empréstimo imediato";
-
-// Alertas da secretaria: os de extras.js + foto de abertura ausente + cancelamentos.
-const alerts = () =>
-  [
-    ...alertsBase(),
-    ...db.reqs
-      .filter((x) => lembretesAbertura(x) >= MAX_LEMBRETES)
-      .map((x) => ({ k: x.id + "f", s: "critico", t: "Foto de abertura não enviada (6 lembretes sem resposta)", x })),
-    ...db.reqs
-      .filter((x) => x.status === "cancelada" && x.canc)
-      .map((x) => ({ k: x.id + "c", s: "atencao", t: "Solicitação cancelada pelo aluno", x })),
-  ].filter((a) => !(db.res || {})[a.k]);
-
-// ---------------------------------------------------------------------------
-// Ações do aluno
-// ---------------------------------------------------------------------------
-
-// Empréstimo imediato "em aberto": aguardando aprovação ou aprovado e com a devolução ainda não aceita pela secretaria.
-const emprestimoEmAberto = (u) =>
-  db.reqs.find((x) => x.user === u.id && x.type === "emprestimo" && (x.status === "pendente" || (x.status === "aprovada" && x.ret !== "confirmada")));
-// Aluno "ocupado": sessão ativa ou empréstimo imediato já aprovado e não devolvido. Não pode receber chave.
-// (Um empréstimo ainda pendente não conta.)
-const emSessao = (u) =>
-  sessaoAtiva(u) ||
-  db.reqs.find((x) => x.user === u.id && x.type === "emprestimo" && x.status === "aprovada" && !x.ret);
-// Mensagem conforme a situação do empréstimo que está bloqueando o novo pedido.
-const msgEmprestimoAberto = (u) => {
-  const x = emprestimoEmAberto(u);
-  if (x.status === "pendente") return "Você já tem um empréstimo imediato aguardando aprovação. Aguarde a resposta da secretaria ou cancele esse pedido.";
-  if (x.ret === "pendente") return "Sua devolução ainda não foi aceita pela secretaria. Só é possível fazer outro empréstimo imediato depois que ela aceitar.";
-  return "Você já tem um empréstimo imediato em andamento. Devolva a chave e aguarde a secretaria aceitar a devolução para fazer outro.";
-};
-
-const empBase = A.emp;
-const empTela = V.emp;
-V.emp = (u) => (emprestimoEmAberto(u) ? empty(msgEmprestimoAberto(u)) : empTela(u));
-
-Object.assign(A, {
-  // Pedido de empréstimo: bloqueado enquanto houver sessão ativa.
-  emp(e) {
-    if (emprestimoEmAberto(me())) {
-      e.preventDefault();
-      return err(msgEmprestimoAberto(me()));
-    }
-    if (sessaoAtiva(me())) {
-      e.preventDefault();
-      return err("Você já tem uma sessão ativa. Devolva a chave antes de pedir outra sala.");
-    }
-    empBase(e);
-  },
-
-  // Retirada da chave com a foto panorâmica de abertura.
-  take(id, foto) {
-    if (sessaoAtiva(me())) return alert("Devolva a chave da sessão atual antes de retirar outra.");
-    const x = db.reqs.find((r) => r.id === id);
-    x.out = Date.now();
-    x.pO = foto;
-    save();
-    R();
-  },
-
-  // Devolução: foto de fechamento e espera pela confirmação da secretaria.
-  give(id, foto) {
-    const x = db.reqs.find((r) => r.id === id);
-    x.pC = foto;
-    x.ret = "pendente";
-    save();
-    R();
-  },
-
-  // Cancelamento de pedido pendente ou de reserva ainda não retirada.
-  cancel(id) {
-    if (db.reqs.find((r) => r.id === id).status !== "pendente")
-      return alert("Solicitações aprovadas não podem ser canceladas. Se já está com a chave, faça a devolução.");
-    if (!confirm("Cancelar esta solicitação? A sala volta a ficar livre e a secretaria é avisada.")) return;
-    const x = db.reqs.find((r) => r.id === id);
-    x.status = "cancelada";
-    x.canc = Date.now();
-    save();
-    R();
-  },
-
-  // Passo 1 da transferência: escolher QR Code ou e-mail.
-  tr(id) {
-    modal = `<h2>Transferir chave</h2>
-<div class="m">Como o novo responsável vai receber a chave?</div>
-<button class="btn" style="width:100%;border:0" onclick="A.trQR('${id}')">QR Code</button>
-<button class="btn" style="width:100%;border:0" onclick="A.trMail('${id}')">E-mail institucional</button>
-${X}`;
-    R();
-  },
-
-  // Transferência por QR Code: o novo responsável lê o código com a câmera.
-  trQR(id) {
-    const x = db.reqs.find((r) => r.id === id);
-    x.tk = x.tk || uid() + uid();
-    save();
-    modal = `<h2>Transferir por QR Code</h2>
-<div class="m">Peça para o novo responsável abrir Sessão → Ler QR Code e apontar a câmera para este código.</div>
-<div id="qr" style="margin:12px 0"></div>
-<div class="m">Código: <b>${x.tk}</b></div>${X}`;
-    R();
-    try {
-      new QRCode($("#qr"), { text: x.tk, width: 170, height: 170 });
-    } catch (e) {}
-  },
-
-  // Transferência por e-mail: o convite aparece na Sessão de quem recebe.
-  trMail(id) {
-    modal = `<h2>Transferir por e-mail</h2>
-<label>E-mail institucional do novo responsável</label>
-<input id="te" placeholder="nome@ic.ufal.br">
-<div class="err" id="m"></div>
-<button class="p" style="margin-top:8px" onclick="A.trE('${id}')">Enviar convite</button>${X}`;
-    R();
-  },
-
-  trE(id) {
-    const email = $("#te").value.trim().toLowerCase();
-    const alvo = db.users.find((u) => u.email === email && u.role === "al");
-    if (!alvo || alvo.id === db.me) return err("Informe o e-mail institucional de outro aluno cadastrado.");
-    if (emSessao(alvo)) return err("Esse aluno está com uma sessão ativa e não pode receber a chave agora.");
-    db.reqs.find((r) => r.id === id).tr = { to: email, st: "pendente" };
-    save();
-    modal = "";
-    R();
-  },
-
-  // Quem recebeu o convite aceita ou recusa.
-  trD(id, aceitar) {
-    const x = db.reqs.find((r) => r.id === id);
-    if (aceitar && emSessao(me())) return alert("Devolva a chave da sua sessão atual antes de aceitar outra.");
-    if (aceitar) concluirTransferencia(x, db.me);
-    else {
-      x.tr = null;
-      save();
-      R();
-    }
-  },
-
-  // Quem leu o QR Code (ou digitou o código) passa a ser o responsável pela chave.
-  code(codigo) {
-    const x = db.reqs.find((r) => r.tk === codigo && r.out && !r.ret && r.user !== db.me);
-    if (!x) return alert("Código inválido ou chave indisponível para transferência.");
-    if (emSessao(me())) return alert("Devolva a chave da sua sessão atual antes de receber outra.");
-    concluirTransferencia(x, db.me);
-  },
-
-  // Quem transferiu envia a foto panorâmica da sala; a secretaria precisa aceitar.
-  fotoTransf(id, hid, foto) {
-    const h = db.reqs.find((r) => r.id === id).hist.find((t) => t.id === hid);
-    h.ph = foto;
-    h.st = "pend";
-    save();
-    R();
-  },
-
-  // Secretaria aceita ou recusa a foto da transferência (recusada: o aluno reenvia).
-  thDec(id, hid, aceitar) {
-    const h = db.reqs.find((r) => r.id === id).hist.find((t) => t.id === hid);
-    h.st = aceitar ? "ok" : "foto";
-    save();
-    R();
-  },
-});
-
-// Troca de posse imediata; o aluno que transferiu fica com a pendência da foto.
-function concluirTransferencia(x, novoId) {
-  x.hist = x.hist || [];
-  x.hist.push({ id: uid(), from: x.user, to: novoId, at: Date.now(), ph: null, st: "foto" });
-  x.user = novoId;
-  x.tr = null;
-  x.tk = null;
-  save();
-  R();
+// Um empréstimo imediato por vez, e nunca com uma chave em mãos
+function bloqueioEmprestimo(u) {
+  if (sessaoAtiva(u)) return "Você já está com a chave de uma sala. Devolva-a antes de pedir um empréstimo imediato.";
+  const x = db.reqs.find((r) => r.owner === u.id && r.type === "emprestimo" && (r.status === "pendente" || (r.status === "aprovada" && !r.out)));
+  if (!x) return "";
+  return x.status === "pendente"
+    ? `Você já tem um empréstimo imediato (${codigo(x)}) aguardando aprovação. Aguarde a resposta da secretaria ou cancele o pedido.`
+    : `Seu empréstimo ${codigo(x)} foi aprovado. Retire a chave na secretaria antes de pedir outro.`;
 }
 
+const lembretesAbertura = (x) => (x.out && !x.pO ? Math.min(MAX_LEMBRETES, Math.floor((Date.now() - x.out) / INTERVALO_LEMBRETE)) : 0);
+const convitesPara = (u) => db.reqs.filter((x) => x.tr && x.tr.m === "email" && x.tr.to === u.email && x.status === "aprovada" && x.out && !x.retAt);
+
+// Número exibido na aba Sessão: convites recebidos e foto de abertura pendente
+function pendenciasSessao(u) {
+  const a = sessaoAtiva(u);
+  return convitesPara(u).length + (a && a.owner === u.id && !a.pO ? 1 : 0);
+}
+
+const duracao = (m) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? pad(m % 60) : ""}` : `${m} min`);
+
 // ---------------------------------------------------------------------------
-// Leitor de QR Code (câmera)
+// Câmera e fotos (RF10, RNF10)
 // ---------------------------------------------------------------------------
 
-function lerQR() {
-  modal = `<h2>Ler QR Code</h2>
-<video id="v" autoplay playsinline muted style="width:100%;border-radius:8px;background:#000"></video>
-<div class="m" style="margin-top:6px">Aponte a câmera para o QR Code de quem vai transferir a chave.</div>
-<div class="err" id="m"></div>
-<button class="g" data-x style="margin-top:8px;width:100%">Cancelar</button>`;
-  R();
+let stream = null,
+  fotoCb = null;
+function pararCamera() {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+}
+// Abre a câmera (ou o envio de arquivo) e devolve { img, at } ao callback
+function capturar(titulo, instrucao, cb) {
+  fotoCb = cb;
+  abrir(
+    M(
+      titulo,
+      "Foto panorâmica obrigatória",
+      `<div class="cam col">
+  <p class="s">${instrucao}</p>
+  <video id="v" autoplay playsinline muted aria-label="Visualização da câmera"></video>
+  <div class="err-msg" id="m" role="alert"></div>
+  <button class="btn lg block" id="sh" onclick="A.tirarFoto()">${ic("cam", "sm")} Tirar foto</button>
+  <label class="btn sec block">${ic("upload", "sm")} Enviar arquivo (JPG ou PNG)<input type="file" accept="image/jpeg,image/png" capture="environment" hidden onchange="A.fotoArquivo(this)"></label>
+</div>`,
+    ),
+  );
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return err("Câmera indisponível neste navegador. Envie um arquivo.");
   navigator.mediaDevices
     .getUserMedia({ video: { facingMode: { ideal: "environment" } } })
     .then((s) => {
+      if (!modal) return s.getTracks().forEach((t) => t.stop());
       stream = s;
-      const video = $("#v");
-      video.srcObject = s;
-      const canvas = document.createElement("canvas");
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      const varrer = () => {
-        if (!stream) return; // câmera fechada
-        if (video.readyState === video.HAVE_ENOUGH_DATA) {
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
-          ctx.drawImage(video, 0, 0);
-          const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const lido = window.jsQR && jsQR(img.data, img.width, img.height);
-          if (lido && lido.data) {
-            stopCam();
-            modal = "";
-            return A.code(lido.data);
-          }
-        }
-        requestAnimationFrame(varrer);
-      };
-      varrer();
+      const v = $("#v");
+      if (v) v.srcObject = s;
     })
-    .catch(() => err("Não foi possível abrir a câmera. Permita o acesso e use uma conexão segura (HTTPS)."));
+    .catch(() => fotoCb && err("Não foi possível abrir a câmera. Permita o acesso (exige HTTPS) ou envie um arquivo."));
 }
-
-// ---------------------------------------------------------------------------
-// Tela do aluno: Sessão
-// ---------------------------------------------------------------------------
-
-const tipoPedido = (x) => (x.type === "reserva" ? "Reserva antecipada" : "Empréstimo imediato");
-const larguraTotal = 'style="width:100%;margin-top:8px"';
-
-// Sessão em andamento: prazo, lembretes de devolução, devolver e transferir.
-function cartaoSessaoAtiva(x) {
-  const prazo = x.type === "reserva" ? ts(x.date, x.end) + PRAZO_DEVOLUCAO : null;
-  const restante = prazo ? Math.ceil((prazo - Date.now()) / 60000) : 0;
-  const atrasos = prazo ? lembretesDesde(prazo) : 0;
-  return `<div class="card">
-<div class="row"><b>Sessão ativa · ${esc(room(x.room).code)}</b>${badge("Em uso", "green")}</div>
-<div class="m">${tipoPedido(x)} · chave retirada às ${hm(x.out)} · foto de abertura registrada</div>
-${prazo ? `<div class="m">${restante > 0 ? `Devolver em até ${restante} min (até ${dl(x)})` : "Prazo de devolução vencido"}</div>` : ""}
-${[...Array(atrasos)]
-  .map((_, i) => `<div class="err">🔔 Lembrete de devolução ${i + 1}/${MAX_LEMBRETES} · ${hm(prazo + (i + 1) * INTERVALO_LEMBRETE)}</div>`)
-  .join("")}
-${atrasos >= MAX_LEMBRETES ? '<div class="err">A secretaria foi alertada sobre o atraso na devolução.</div>' : ""}
-${x.tr ? `<div class="m">Convite de transferência enviado para ${esc(x.tr.to)}. Aguardando resposta.</div>` : ""}
-${photoBtn("Devolver chave · tirar foto da sala", `A.give.bind(null,'${x.id}')`)}
-<button class="g" ${larguraTotal} onclick="A.tr('${x.id}')">Transferir chave</button>
-</div>`;
-}
-
-// Pedido aprovado ainda sem retirada: cobra a foto de abertura com lembretes.
-function cartaoRetirada(x, ativa) {
-  const t0 = inicioCobranca(x);
-  const n = lembretesAbertura(x);
-  const antes = Date.now() < t0;
-  let acao = "";
-  if (reservaExpirada(x)) acao = '<div class="m">Reserva expirada sem retirada.</div>';
-  else if (ativa) acao = '<div class="m">Devolva a chave da sessão atual antes de retirar outra.</div>';
-  else acao = photoBtn("Retirar chave · tirar foto panorâmica", `A.take.bind(null,'${x.id}')`);
-  return `<div class="card">
-<div class="row"><b>${tipoPedido(x)} aprovada · ${esc(room(x.room).code)}</b>${badge("Aprovada", "green")}</div>
-<div class="m">${x.type === "reserva" ? quando(x) : "Retire a chave e envie a foto de abertura"}</div>
-${antes ? `<div class="m">Você já pode retirar a chave e enviar a foto. Os lembretes começam em ${fmt(t0)}.</div>` : ""}
-${!antes && n === 0 && !reservaExpirada(x) ? '<div class="m">Envie a foto panorâmica da sala em até 5 minutos.</div>' : ""}
-${[...Array(n)]
-  .map((_, i) => `<div class="err">🔔 Lembrete ${i + 1}/${MAX_LEMBRETES} · ${hm(t0 + (i + 1) * INTERVALO_LEMBRETE)} · envie a foto panorâmica da sala</div>`)
-  .join("")}
-${n >= MAX_LEMBRETES ? '<div class="err">A secretaria foi alertada: foto de abertura não enviada.</div>' : ""}
-${acao}
-</div>`;
-}
-
-V.ses = (u) => {
-  const ativa = sessaoAtiva(u);
-  const pedidos = db.reqs.filter((r) => r.user === u.id).reverse();
-  const convites = db.reqs.filter((x) => x.tr && x.tr.to === u.email && x.tr.st === "pendente");
-
-  const fotos = fotosDeTransferencia(u).map(
-    ({ x, h }) => `<div class="card">
-<b>Transferência concluída · ${esc(room(x.room).code)}</b>
-<div class="m">${nome(usr(h.to), 24)} recebeu a chave. Envie a foto panorâmica da sala; a secretaria precisa aceitar.</div>
-${photoBtn("Enviar foto da transferência", `A.fotoTransf.bind(null,'${x.id}','${h.id}')`)}
-</div>`,
-  );
-
-  const receber = `<div class="card">
-<b>Receber chave</b>
-<button class="btn" style="width:100%;border:0" onclick="lerQR()">Ler QR Code</button>
-<div class="row" style="flex-wrap:nowrap;margin-top:8px"><input id="cd" placeholder="ou digite o código"><button class="g" onclick="A.code($('#cd').value.trim())">OK</button></div>
-</div>`;
-
-  const cartoesConvite = convites.map(
-    (x) => `<div class="card">
-<b>${nome(usr(x.user), 32)} quer transferir a chave da ${esc(room(x.room).code)} para você</b>
-<div class="row" style="margin-top:8px"><button class="d" onclick="A.trD('${x.id}',0)">Recusar</button><button class="p" onclick="A.trD('${x.id}',1)">Aceitar</button></div>
-</div>`,
-  );
-
-  return [
-    ...fotos,
-    ativa ? cartaoSessaoAtiva(ativa) : '<div class="card m">Nenhuma sessão ativa no momento.</div>' + receber,
-    ...cartoesConvite,
-    ...pedidos.filter((r) => r.status === "aprovada" && !r.out).map((r) => cartaoRetirada(r, ativa)),
-  ].join("");
+const entregarFoto = (img) => {
+  const cb = fotoCb;
+  fotoCb = null;
+  pararCamera();
+  modal = null;
+  cb({ img, at: Date.now() });
 };
-
-// Conta: perfil, foto, senha, penalidades e histórico.
-let fotoCadastro = null; // foto escolhida na tela de criar conta
-
-// Recorta no centro e reduz a foto para um quadrado pequeno (cabe no armazenamento do navegador).
-function redimensionar(origem, lado, cb) {
-  const desenhar = (url) => {
-    const img = new Image();
-    img.onload = () => {
-      const k = lado / Math.min(img.width, img.height);
-      const w = img.width * k;
-      const h = img.height * k;
-      const c = document.createElement("canvas");
-      c.width = c.height = lado;
-      c.getContext("2d").drawImage(img, (lado - w) / 2, (lado - h) / 2, w, h);
-      cb(c.toDataURL("image/jpeg", 0.8));
-    };
-    img.src = url;
-  };
-  if (typeof origem === "string") return desenhar(origem);
-  const leitor = new FileReader();
-  leitor.onload = () => desenhar(leitor.result);
-  leitor.readAsDataURL(origem);
-}
-
-// Campo de matrícula: remove tudo que não for dígito enquanto a pessoa digita.
-function soNumeros(input) {
-  input.value = input.value.replace(/\D/g, "");
-}
-
-function lerFotoCadastro(input) {
-  fotoCadastro = null;
-  if (input.files[0]) redimensionar(input.files[0], 160, (d) => (fotoCadastro = d));
-}
-
-function trocarFoto(input) {
-  if (!input.files[0]) return;
-  redimensionar(input.files[0], 160, (d) => {
-    me().photo = d;
-    save();
-    R();
-  });
-}
-
-function cartaoPerfil(u) {
-  return `<div class="card">
-<div class="row" style="justify-content:flex-start;gap:14px">${avatar(u, 72)}<div><b>${esc(u.name)}</b><div class="m">${esc(u.email)}</div><div class="m">Matrícula ${esc(u.mat)}</div></div></div>
-<label class="btn">Alterar foto<input type="file" accept="image/*" hidden onchange="trocarFoto(this)"></label>
-<div class="m" style="margin-top:6px">Toque em "Alterar foto" para escolher uma imagem da galeria ou tirar uma nova. A foto é recortada e reduzida automaticamente.</div>
-${u.photo ? '<button class="g" style="width:100%;margin-top:8px" onclick="A.rmFoto()">Remover foto</button>' : ""}
-</div>`;
-}
-
-function cartaoSenha() {
-  return `<form class="card" onsubmit="A.senha(event)">
-<h2>Alterar senha</h2>
-<label>Senha atual</label><input type="password" name="atual" required>
-<label>Nova senha (mínimo 8 caracteres)</label><input type="password" name="nova" required>
-<label>Confirmar nova senha</label><input type="password" name="conf" required>
-<div class="err" id="m"></div><div class="m" id="ok" style="color:var(--g)"></div>
-<button class="p">Salvar nova senha</button>
-</form>`;
-}
-
 Object.assign(A, {
-  rmFoto() {
-    delete me().photo;
-    save();
-    R();
+  tirarFoto() {
+    const v = $("#v");
+    if (!stream || !v || !v.videoWidth) return err("A câmera ainda não está pronta.");
+    const c = document.createElement("canvas"),
+      k = Math.min(1, 1024 / Math.max(v.videoWidth, v.videoHeight));
+    c.width = Math.round(v.videoWidth * k);
+    c.height = Math.round(v.videoHeight * k);
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    entregarFoto(c.toDataURL("image/jpeg", 0.7));
   },
-
-  senha(e) {
-    e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    const u = me();
-    const msg = (texto, ok) => {
-      $("#m").textContent = ok ? "" : texto;
-      $("#ok").textContent = ok ? texto : "";
-    };
-    if (f.atual !== u.pw) return msg("Senha atual incorreta.");
-    if (f.nova.length < 8) return msg("A nova senha deve ter ao menos 8 caracteres.");
-    if (f.nova === f.atual) return msg("A nova senha deve ser diferente da atual.");
-    if (f.nova !== f.conf) return msg("A confirmação não confere com a nova senha.");
-    u.pw = f.nova;
-    save();
-    e.target.reset();
-    msg("Senha alterada com sucesso.", true);
+  fotoArquivo(input) {
+    const f = input.files[0];
+    if (!f) return;
+    const e = validarImagem(f);
+    if (e) return err(e);
+    reduzirImagem(f, 1024, false, entregarFoto);
   },
 });
 
-// Criar conta exige a foto de perfil e a salva junto com o cadastro.
-const regBase = A.reg;
-A.reg = (e) => {
-  if (!fotoCadastro) {
-    e.preventDefault();
-    return err("Escolha uma foto de perfil (ou aguarde o carregamento dela).");
-  }
-  regBase(e);
-  const u = me();
-  if (u) {
-    mode = "in"; // conta criada: no próximo logout, a tela é a de login
-    u.photo = fotoCadastro;
-    fotoCadastro = null;
-    save();
-    R();
-  }
-};
-
-// Tela Conta do aluno.
-V.conta = (u) => {
-  const pedidos = db.reqs.filter((r) => r.user === u.id).reverse();
-  const penalidades = act(u);
-  const historico = pedidos.map((r) => {
-    const cancelavel = r.status === "pendente"; // aprovada não pode mais ser cancelada
-    return `<div class="card">
-<div class="row"><b>${tipoPedido(r)} · ${esc(room(r.room).code)}</b>${badge(r.status, sc(r.status))}</div>
-<div class="m">${r.type === "reserva" ? `${quando(r)} · devolver até ${dl(r)}` : `Solicitado em ${fmt(r.at)}`}</div>
-<div>${esc(r.why)}</div>
-${r.status === "recusada" && r.just ? `<div class="err">Justificativa da recusa: ${esc(r.just)}</div>` : ""}
-${r.ret === "pendente" ? '<div class="m">Devolução aguardando confirmação da secretaria.</div>' : ""}
-${r.ret === "confirmada" ? `<div class="m">Chave devolvida em ${fmt(r.retAt)}.</div>` : ""}
-${cancelavel ? `<button class="d" ${larguraTotal} onclick="A.cancel('${r.id}')">Cancelar solicitação</button>` : ""}
-</div>`;
-  });
-
-  const cartaoPenalidades =
-    penalidades.length || ban(u) || restr(u)
-      ? `<div class="card"><b>Minhas penalidades</b>
-${ban(u) ? '<div class="err">Banido permanentemente do uso de salas.</div>' : restr(u) ? `<div class="err">Restrito até ${fd(lock(u))}: reservas e empréstimos bloqueados.</div>` : ""}
-${penalidades.map((k) => `<div class="m">• ${esc(k.why)} (expira em ${fd(k.exp)})</div>`).join("")}
-</div>`
-      : "";
-
-  return [
-    cartaoPerfil(u),
-    cartaoSenha(),
-    cartaoPenalidades,
-    `<h2 style="margin:16px 0 4px">Histórico</h2><div class="m" style="margin-bottom:8px">Reservas antecipadas e empréstimos, passados e em andamento.</div>`,
-    ...(historico.length ? historico : [empty("Você ainda não fez solicitações.")]),
-  ].join("");
-};
-
 // ---------------------------------------------------------------------------
-// Telas da secretaria: Devoluções (com transferências) e Alertas
+// Ações do aluno na sessão
 // ---------------------------------------------------------------------------
 
-// Cada trecho de uso tem duas fotos: início (abertura ou transferência) e fim (transferência ou fechamento).
-function trechosDoPedido(x) {
-  const hist = x.hist || [];
-  const itens = hist.map((h, i) => ({
-    tipo: "Transferência",
-    quem: h.from,
-    status: h.st,
-    ini: i === 0 ? { rot: "Abertura", foto: x.pO } : { rot: "Transferência", foto: hist[i - 1].ph },
-    fim: { rot: "Transferência", foto: h.ph },
-    decidir: h.st === "pend" ? `A.thDec('${x.id}','${h.id}',` : "",
-    at: h.at,
-  }));
-  if (x.ret) {
-    itens.push({
-      tipo: "Devolução",
-      quem: x.user,
-      status: x.ret,
-      ini: hist.length ? { rot: "Transferência", foto: hist[hist.length - 1].ph } : { rot: "Abertura", foto: x.pO },
-      fim: { rot: "Fechamento", foto: x.pC },
-      decidir: x.ret === "pendente" ? `A.rdec('${x.id}',` : "",
-      at: x.retAt || x.out,
+// Quem pode receber uma chave (conferência rápida; a regra vale no servidor)
+function podeReceber(u, x) {
+  if (x.user === u.id) return "Você já é o responsável por esta chave.";
+  if (bloqueio(u)) return bloqueio(u);
+  if (sessaoAtiva(u)) return "Devolva a chave que está com você antes de receber outra.";
+  return "";
+}
+let codigoLido = ""; // código do QR Code em análise
+
+Object.assign(A, {
+  fotoAbertura(id) {
+    const x = req(id);
+    capturar("Foto de abertura", `Fotografe a sala <b>${esc(room(x.room).code)}</b> inteira, como você a encontrou.`, (f) =>
+      executar(async () => {
+        await api("POST", `/api/solicitacoes/${id}/foto-abertura`, { foto: f.img });
+        await recarregar("Foto de abertura registrada.");
+      }),
+    );
+  },
+  devolver(id) {
+    const x = req(id);
+    capturar("Foto de fechamento", `Fotografe a sala <b>${esc(room(x.room).code)}</b> inteira: organizada, com luzes e equipamentos desligados.`, (f) =>
+      executar(async () => {
+        await api("POST", `/api/solicitacoes/${id}/devolver`, { foto: f.img });
+        await recarregar("Foto registrada. Leve a chave à secretaria.");
+      }),
+    );
+  },
+  // RF09: transferência de posse por QR Code ou e-mail
+  transferir(id) {
+    abrir(
+      M(
+        "Transferir chave",
+        "O novo responsável precisa aceitar a transferência.",
+        `<p class="s mb">Como o novo responsável vai receber a chave?</p>
+<div class="opt-grid">
+  <button class="opt" onclick="A.trMetodo('${id}','qr')">${ic("qr", "lg")}<p class="b mt2">QR Code</p><p class="m xs">Ele escaneia o código na sua tela</p></button>
+  <button class="opt" onclick="A.trMetodo('${id}','email')">${ic("mail", "lg")}<p class="b mt2">E-mail</p><p class="m xs">Ele recebe um aviso no sistema</p></button>
+</div>
+<div class="note info mt">${ic("cam", "sm")}<div>Depois de escolher, tire a foto panorâmica da sala. Ela registra o estado da sala no momento do repasse.</div></div>`,
+      ),
+    );
+  },
+  trMetodo(id, m) {
+    const x = req(id),
+      gerar = (email) =>
+        capturar("Foto da transferência", `Fotografe a sala <b>${esc(room(x.room).code)}</b> no momento do repasse da chave.`, (f) =>
+          executar(async () => {
+            await api("POST", `/api/solicitacoes/${id}/transferencia`, { metodo: m, email, foto: f.img });
+            await carregar();
+            if (m === "qr") return A.mostrarQR(id);
+            R();
+            toast("Convite enviado para " + email);
+          }),
+        );
+    if (m === "qr") return gerar();
+    formulario(
+      { titulo: "Transferir por e-mail", ok: "Continuar", campos: [{ n: "e", l: "E-mail institucional do novo responsável", tipo: "email", req: true, ph: "colega@ic.ufal.br" }] },
+      (f) => {
+        const em = f.e.trim().toLowerCase();
+        if (!/@ic\.ufal\.br$/.test(em)) return "Informe um e-mail com final @ic.ufal.br.";
+        if (em === me().email) return "Informe o e-mail de outro aluno.";
+        gerar(em);
+      },
+    );
+  },
+  mostrarQR(id) {
+    const x = req(id);
+    if (!x || !x.tr || x.tr.m !== "qr") return R();
+    const vencido = x.tr.exp < Date.now();
+    abrir(
+      M(
+        "Transferir por QR Code",
+        `Sala ${esc(room(x.room).code)}`,
+        `<div style="text-align:center">
+  <p class="s">Peça para o novo responsável abrir <b>Sessão → Ler QR Code</b> e apontar a câmera para este código.</p>
+  ${vencido ? nota("Este código expirou. Gere um novo.", "warn", "clock") : `<div class="qr mt" id="qr" data-tk="${esc(x.tr.tk)}"></div>`}
+  <p class="m xs mt">Código: <b class="mono" style="user-select:all;font-size:15px;letter-spacing:.08em">${esc(x.tr.tk)}</b></p>
+  <p class="lbl mt2">${vencido ? "expirado" : "válido até " + hm(x.tr.exp)}</p>
+</div>`,
+        `<button class="btn sec" onclick="A.novoQR('${id}')">Gerar novo código</button><button class="btn" onclick="fechar()">Fechar</button>`,
+      ),
+    );
+  },
+  novoQR(id) {
+    executar(async () => {
+      await api("POST", `/api/solicitacoes/${id}/transferencia/novo-codigo`, {});
+      await carregar();
+      A.mostrarQR(id);
     });
-  }
-  return itens.map((i) => ({ ...i, x }));
+  },
+  cancelarTr(id) {
+    executar(async () => {
+      await api("DELETE", `/api/solicitacoes/${id}/transferencia`, {});
+      await recarregar("Transferência cancelada.");
+    });
+  },
+  // Código lido pela câmera ou digitado
+  codigo(c) {
+    c = String(c || "").trim().toUpperCase();
+    if (!c) return toast("Digite ou leia o código de transferência.", true);
+    executar(async () => {
+      const r = await api("POST", "/api/transferencias/codigo", { codigo: c });
+      await carregar();
+      codigoLido = c;
+      A.perguntaAceite(String(r.id));
+    });
+  },
+  perguntaAceite(id) {
+    const x = req(id);
+    if (!x) return toast("Chave não encontrada.", true);
+    abrir(
+      M(
+        "Aceitar a chave?",
+        `Sala ${esc(room(x.room).code)} · ${esc(room(x.room).name)}`,
+        `<div class="row start nw" style="gap:12px">${avatar(usr(x.user), 44)}<p class="s"><b>${esc(usr(x.user).name)}</b> quer transferir para você a chave da sala <b>${esc(room(x.room).code)}</b>. Horário combinado de devolução: <b>${x.end}</b>.</p></div>
+<div class="note info mt">${ic("info", "sm")}<div>Ao aceitar, você passa a ser o responsável pela chave e deverá enviar a foto de fechamento na devolução.</div></div>`,
+        `<button class="btn danger" onclick="A.aceitar('${id}',0)">Recusar</button><button class="btn" onclick="A.aceitar('${id}',1)">${ic("check", "sm")} Aceitar chave</button>`,
+      ),
+    );
+  },
+  aceitar(id, ok) {
+    executar(async () => {
+      await api("POST", `/api/solicitacoes/${id}/transferencia/responder`, { aceitar: !!ok, codigo: codigoLido || undefined });
+      codigoLido = "";
+      modal = null;
+      if (ok) tab = "ses";
+      await recarregar(ok ? "Chave recebida. Agora você é o responsável pela sala." : "Transferência recusada.");
+    });
+  },
+  lerQR() {
+    if (!window.jsQR) return toast("Leitor de QR indisponível. Digite o código.", true);
+    abrir(
+      M(
+        "Ler QR Code",
+        "Aponte a câmera para o código na tela de quem vai transferir a chave.",
+        `<div class="cam"><video id="v" autoplay playsinline muted aria-label="Visualização da câmera"></video><div class="err-msg" id="m" role="alert"></div></div>`,
+      ),
+    );
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return err("Câmera indisponível. Digite o código.");
+    navigator.mediaDevices
+      .getUserMedia({ video: { facingMode: { ideal: "environment" } } })
+      .then((s) => {
+        stream = s;
+        const canvas = document.createElement("canvas"),
+          ctx = canvas.getContext("2d", { willReadFrequently: true });
+        const varrer = () => {
+          const video = $("#v");
+          if (!stream || !video) return;
+          if (!video.srcObject) video.srcObject = stream;
+          if (video.readyState === video.HAVE_ENOUGH_DATA) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0);
+            const img = ctx.getImageData(0, 0, canvas.width, canvas.height),
+              lido = jsQR(img.data, img.width, img.height);
+            if (lido && lido.data) {
+              pararCamera();
+              modal = null;
+              R();
+              return A.codigo(lido.data);
+            }
+          }
+          requestAnimationFrame(varrer);
+        };
+        varrer();
+      })
+      .catch(() => err("Não foi possível abrir a câmera. Permita o acesso (exige HTTPS) ou digite o código."));
+  },
+  // RF13: cancelamento de pedido pendente ou de reserva aprovada antes da retirada
+  cancelar(id) {
+    const x = req(id);
+    confirmar(
+      "Cancelar solicitação?",
+      `${tipoNome(x)} ${codigo(x)} · sala ${esc(room(x.room).code)} · ${periodo(x)}. A sala volta a ficar livre e a secretaria é avisada.`,
+      "Cancelar solicitação",
+      async () => {
+        await api("POST", `/api/solicitacoes/${id}/cancelar`, {});
+        await concluir("Solicitação cancelada.");
+      },
+      true,
+    );
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Tela Sessão
+// ---------------------------------------------------------------------------
+
+function cartaoSessao(x, u) {
+  const fim = ts(x.date, x.end),
+    resta = Math.round((fim - Date.now()) / MIN),
+    recebida = x.user !== x.owner ? x.hist[x.hist.length - 1] : null,
+    k = lembretesAbertura(x);
+  let foto = "";
+  if (!recebida) {
+    if (!x.pO)
+      foto = `<div class="stepbox" style="border-color:var(--am-bd);background:var(--am-bg)">
+  <div class="row nw start" style="gap:10px"><span class="num" style="background:var(--a)">${ic("cam", "sm")}</span><div class="grow"><b class="s">Envie a foto panorâmica de abertura</b><p class="xs" style="color:var(--am-tx)">${Date.now() < x.out + PRAZO_FOTO ? `Prazo: até ${hm(x.out + PRAZO_FOTO)} (5 min após a retirada)` : `Prazo vencido · ${k} de ${MAX_LEMBRETES} lembrete(s) enviados`}</p></div></div>
+  ${k >= MAX_LEMBRETES ? `<div class="note err mt">${ic("alert", "sm")}<div>A secretaria foi alertada: foto de abertura não enviada.</div></div>` : ""}
+  <button class="btn block lg mt" onclick="A.fotoAbertura('${x.id}')">${ic("cam", "sm")} Tirar foto de abertura</button></div>`;
+    else
+      foto = `<div class="card"><div class="row"><b class="s">Foto de abertura</b>${badge("Registrada", "green")}</div><div class="photo-ok mt2"><img src="${x.pO.img}" alt="Foto de abertura da sala"><span>${badge("às " + hm(x.pO.at), "navy")}</span></div></div>`;
+  } else
+    foto = nota(`Você recebeu a chave de <b>${esc(usr(recebida.from).name)}</b> às ${hm(recebida.at)}${recebida.m === "manual" ? " (transferência feita pela secretaria)" : ""}. A foto de fechamento será sua responsabilidade.`, "info", "swap");
+
+  let acoes;
+  if (x.ret === "pendente")
+    acoes = `<div class="stepbox done"><div class="row nw start" style="gap:10px"><span class="num ok">${ic("check", "sm")}</span><b class="s">Foto de fechamento enviada às ${hm(x.pC.at)}</b></div><div class="photo-ok mt"><img src="${x.pC.img}" alt="Foto de fechamento da sala"></div></div>
+<div class="stepbox"><div class="row nw start" style="gap:10px"><span class="num">2</span><div><b class="s">Leve a chave à secretaria</b><p class="m xs">A devolução é concluída quando a secretaria confirmar o recebimento.</p></div></div>${badge("Aguardando secretaria", "blue")}
+<button class="btn ghost block mt" onclick="A.devolver('${x.id}')">Refazer foto de fechamento</button></div>`;
+  else if (x.tr)
+    acoes = `<div class="card"><div class="row"><b class="s">${ic("swap", "sm")} Transferência aguardando resposta</b>${badge("Pendente", "blue")}</div>
+<p class="m s mt2">${x.tr.m === "qr" ? `QR Code gerado às ${hm(x.tr.at)} · ${x.tr.exp < Date.now() ? "expirado" : "válido até " + hm(x.tr.exp)}` : `Convite enviado para <b>${esc(x.tr.to)}</b>`}</p>
+<div class="row mt" style="gap:8px">${x.tr.m === "qr" ? `<button class="btn sm" onclick="A.mostrarQR('${x.id}')">${ic("qr", "sm")} Mostrar QR Code</button>` : "<span></span>"}<button class="btn danger sm" onclick="A.cancelarTr('${x.id}')">Cancelar transferência</button></div></div>`;
+  else
+    acoes = `<button class="act${!x.pO && !recebida ? " off" : ""}" onclick="${!x.pO && !recebida ? "toast('Envie a foto de abertura antes de transferir a chave.',true)" : `A.transferir('${x.id}')`}"><span class="box">${ic("swap")}</span><div class="grow"><b class="s">Transferir chave</b><p class="m xs">QR Code ou e-mail · foto da sala obrigatória</p></div>${ic("right")}</button>
+<button class="act" onclick="A.devolver('${x.id}')"><span class="box">${ic("ret")}</span><div class="grow"><b class="s">Devolver chave</b><p class="m xs">Foto panorâmica de fechamento obrigatória</p></div>${ic("right")}</button>`;
+
+  return `<div class="key-card">
+  <div class="row">${lbl("chave ativa")}${ic("key", "lg")}</div>
+  <div class="big mt2">${esc(room(x.room).code)}</div><p style="opacity:.7" class="s">${esc(room(x.room).name)} · ${esc(x.cat || tipoNome(x))}</p>
+  <div class="sep"></div>
+  <div class="row">
+    <div>${lbl("retirada")}<p class="b">${hm(x.out)}</p></div>
+    <div style="text-align:right">${lbl("devolução combinada")}<p class="b${resta < 15 ? " warn" : ""}">${x.end} · ${resta >= 0 ? "faltam " + duracao(resta) : "há " + duracao(-resta)}</p></div>
+  </div>
+</div>
+<div class="col mt">${foto}${acoes}
+<div class="note warn">${ic("clock", "sm")}<div><b>Lembrete de devolução</b><br>Devolva a chave até ${x.end}. Se a devolução não for registrada em até 2h após esse horário, a secretaria é alertada.</div></div></div>`;
 }
 
-V.dev = () => {
-  const itens = db.reqs.flatMap(trechosDoPedido).sort((a, b) => (b.decidir ? 1 : 0) - (a.decidir ? 1 : 0) || b.at - a.at);
-  const foto = (p) =>
-    p.foto
-      ? `<div style="width:48%"><img src="${p.foto}" style="width:100%;border-radius:8px"><div class="m">${p.rot}</div></div>`
-      : `<div class="m" style="width:48%">${p.rot}: sem foto</div>`;
-  return itens.length
-    ? itens
-        .map(
-          (i) => `<div class="card">
-<div class="row"><b>${i.tipo} · ${esc(room(i.x.room).code)} · ${nome(usr(i.quem), 28)}</b>${badge(i.status === "pend" || i.status === "pendente" ? "pendente" : i.status === "foto" ? "aguardando foto" : "confirmada", i.status === "pend" || i.status === "pendente" ? "amber" : i.status === "foto" ? "gray" : "green")}</div>
-<div class="m">${i.ini.rot} e ${i.fim.rot.toLowerCase()}</div>
-<div class="row" style="margin:8px 0;align-items:flex-start">${foto(i.ini)}${foto(i.fim)}</div>
-${i.decidir ? `<div class="row"><button class="d" onclick="${i.decidir}0)">Recusar</button><button class="p" onclick="${i.decidir}1)">Confirmar</button></div>` : ""}
-</div>`,
-        )
-        .join("")
-    : empty("Nenhuma devolução ou transferência registrada.");
-};
-
-V.ale = () => {
-  const lista = alerts().filter((a) => S.af === "todos" || a.s === S.af);
-  return (
-    chips([["todos", "Todos"], ["critico", "Crítico"], ["atencao", "Atenção"]], "af") +
-    (lista.length
-      ? lista
+V.ses = (u) => {
+  const ativa = sessaoAtiva(u),
+    convites = convitesPara(u),
+    aguardando = db.reqs.filter((x) => x.owner === u.id && x.status === "aprovada" && !x.out).sort((a, b) => ts(a.date, a.start) - ts(b.date, b.start)),
+    pend = db.reqs.filter((x) => x.owner === u.id && x.status === "pendente").sort((a, b) => ts(a.date, a.start) - ts(b.date, b.start));
+  const conv = convites
+    .map(
+      (x) => `<div class="card" style="border-color:var(--bl-bd)"><div class="row start nw" style="gap:12px">${avatar(usr(x.user), 40)}<p class="s"><b>${esc(usr(x.user).name)}</b> quer transferir para você a chave da sala <b>${esc(room(x.room).code)}</b>.</p></div>
+<div class="row mt" style="gap:8px"><button class="btn danger sm" onclick="A.aceitar('${x.id}',0)">Recusar</button><button class="btn sm" onclick="A.aceitar('${x.id}',1)">${ic("check", "sm")} Aceitar</button></div></div>`,
+    )
+    .join("");
+  const receber = `<div class="card mt"><b class="s">Receber chave de um colega</b><p class="m xs" style="margin-bottom:10px">Leia o QR Code na tela de quem está com a chave.</p>
+<button class="btn block" onclick="A.lerQR()">${ic("qr", "sm")} Ler QR Code</button>
+<div class="row nw mt2" style="gap:8px"><label class="sr" for="cd">Código</label><input id="cd" placeholder="ou digite o código" autocomplete="off"><button class="btn sec" onclick="A.codigo($('#cd').value)">OK</button></div></div>`;
+  const lista = (titulo, l, extra) =>
+    l.length
+      ? `<div class="sec-t"><h2 style="font-size:15px">${titulo}</h2></div>${l
           .map(
-            (a) => `<div class="card">
-<div class="row"><b>${a.t}</b>${badge(a.s === "critico" ? "Crítico" : "Atenção", a.s === "critico" ? "red" : "amber")}</div>
-<div class="m">${nome(usr(a.x.user), 28)} · sala ${esc(room(a.x.room).code)} · ${quando(a.x)}</div>
-<div class="row" style="margin-top:8px"><a class="g" href="mailto:${esc(usr(a.x.user).email)}"><button class="g">Contatar</button></a><button class="p" onclick="A.res_('${a.k}')">Marcar como resolvido</button></div>
-</div>`,
+            (x) => `<div class="card"><div class="row">${lbl(codigo(x))}${stBadge(x)}</div><p class="b mt2">${esc(room(x.room).code)} · ${esc(room(x.room).name)}</p><p class="s">${x.date === today() ? "Hoje" : fdk(x.date)} · ${x.start}–${x.end} · ${esc(x.cat)}</p>${extra(x)}
+<button class="btn danger sm mt" onclick="A.cancelar('${x.id}')">Cancelar solicitação</button></div>`,
           )
-          .join("")
-      : empty("Nenhum alerta ativo."))
+          .join("")}`
+      : "";
+  return `${conv}
+${ativa ? cartaoSessao(ativa, u) : `<div class="card empty">${ic("key")}<b>Nenhuma chave com você</b><p class="m s">Quando a secretaria registrar a retirada, a sessão aparece aqui.</p></div>${receber}`}
+${lista("Aprovadas · retire a chave", aguardando, (x) => `<div class="note ok mt">${ic("key", "sm")}<div>Retire a chave na secretaria${x.type === "reserva" ? ` a partir das ${x.start}` : " agora"}. Depois da retirada você terá 5 minutos para enviar a foto de abertura.</div></div>`)}
+${lista("Aguardando aprovação", pend, () => "")}`;
+};
+
+// ---------------------------------------------------------------------------
+// Tela Conta: perfil, senha, penalidades e histórico
+// ---------------------------------------------------------------------------
+
+const CT = { f: "todos", open: null };
+function trocarFoto(input) {
+  const f = input.files[0];
+  if (!f) return;
+  const e = validarImagem(f);
+  if (e) return toast(e, true);
+  reduzirImagem(f, 240, true, (url) =>
+    executar(async () => {
+      await api("POST", "/api/conta/foto", { foto: url });
+      await recarregar("Foto de perfil atualizada.");
+    }),
   );
-};
-
-// ---------------------------------------------------------------------------
-// Pop-ups do aluno: envio da solicitação e resposta da secretaria
-// ---------------------------------------------------------------------------
-
-let envioPendente = false; // true logo após enviar uma reserva/empréstimo
-
-// Aprovar ou recusar: a recusa exige justificativa, e o aluno é avisado por pop-up.
-const decBase = A.dec;
-A.dec = (id, status) => {
-  const x = db.reqs.find((r) => r.id === id);
-  let justificativa = "";
-  if (status === "recusada") {
-    justificativa = (prompt("Justificativa da recusa (obrigatória):") || "").trim();
-    if (!justificativa) return;
-  }
-  const antes = x.status;
-  decBase(id, status);
-  if (x.status === status && antes !== status) {
-    x.just = justificativa;
-    x.aviso = status; // fica pendente até o aluno fechar o pop-up
-    save();
+}
+Object.assign(A, {
+  senha(e) {
+    e.preventDefault();
+    const form = e.target,
+      f = Object.fromEntries(new FormData(form)),
+      msg = (t, ok) => {
+        $("#m").textContent = ok ? "" : t;
+        $("#ok").textContent = ok ? t : "";
+      };
+    if (f.nova.length < 8) return msg("A nova senha deve ter pelo menos 8 caracteres.");
+    if (f.nova === f.atual) return msg("A nova senha deve ser diferente da atual.");
+    if (f.nova !== f.conf) return msg("A confirmação não confere com a nova senha.");
+    executar(async () => {
+      await api("POST", "/api/conta/senha", { atual: f.atual, nova: f.nova });
+      form.reset();
+      msg("Senha alterada com sucesso.", true);
+    });
+  },
+  ctFiltro(v) {
+    CT.f = v;
     R();
-  }
+  },
+  ctOpen(id) {
+    CT.open = CT.open === id ? null : id;
+    R();
+  },
+});
+
+V.conta = (u) => {
+  const ativos = strikesAtivos(u),
+    r = restricaoAtiva(u),
+    antigos = (u.strikes || []).filter((s) => !ativos.includes(s));
+  const meus = db.reqs.filter((x) => x.owner === u.id || (x.hist || []).some((h) => h.to === u.id)).sort((a, b) => b.at - a.at);
+  const filtros = {
+    todos: () => true,
+    and: (x) => x.status === "pendente" || x.status === "aprovada",
+    conc: (x) => x.status === "concluida",
+    out: (x) => ["recusada", "cancelada", "expirada"].includes(x.status),
+  };
+  const l = meus.filter(filtros[CT.f]);
+  // RF10/RNF02: o aluno só vê as fotos que ele mesmo registrou
+  const minhasFotos = (x) => {
+    const f = [];
+    if (x.owner === u.id && x.pO) f.push(["Abertura", x.pO]);
+    (x.hist || []).forEach((h) => h.from === u.id && h.ph && f.push(["Transferência", h.ph]));
+    if (x.user === u.id && x.pC) f.push(["Fechamento", x.pC]);
+    return f;
+  };
+  const historico = l
+    .map((x) => {
+      const aberto = CT.open === x.id,
+        fotos = minhasFotos(x),
+        cancelavel = x.owner === u.id && (x.status === "pendente" || (x.status === "aprovada" && !x.out));
+      return `<div class="hist-i"><button onclick="A.ctOpen('${x.id}')" aria-expanded="${aberto}"><span class="tag ${x.type === "reserva" ? "res" : "emp"}">${x.type === "reserva" ? "RES" : "EMP"}</span><div class="grow"><div class="row start" style="gap:6px"><b class="s">${esc(room(x.room).code)}</b>${stBadge(x)}</div><p class="m xs mono">${periodo(x)}</p></div>${ic(aberto ? "up" : "down")}</button>
+${
+  aberto
+    ? `<div class="body"><p class="lbl">${codigo(x)} · ${esc(x.cat || "")}</p><p class="s mt2">${esc(x.why)}</p>
+<div class="kv mt"><div>${lbl("Solicitado")}<b class="xs">${fmt(x.at)}</b></div><div>${lbl("Retirada")}<b class="xs">${x.out ? fmt(x.out) : "—"}</b></div><div>${lbl("Devolução")}<b class="xs">${x.retAt ? fmt(x.retAt) : "—"}</b></div><div>${lbl("Avaliado por")}<b class="xs">${x.by ? esc(usr(x.by).name) : "—"}</b></div></div>
+${x.just ? `<div class="note ${x.status === "recusada" ? "err" : "gray"} mt">${ic("info", "sm")}<div>${x.status === "recusada" ? "Motivo da recusa" : "Observação da secretaria"}: ${esc(x.just)}</div></div>` : ""}
+${x.hist && x.hist.length ? `<p class="m xs mt">Transferências: ${x.hist.map((h) => `${esc(primeiro(usr(h.from).name))} → ${esc(primeiro(usr(h.to).name))} às ${hm(h.at)}`).join(" · ")}</p>` : ""}
+${fotos.length ? `<div class="photos mt">${fotos.map(([t, f]) => `<div class="photo"><div class="im"><img src="${f.img}" alt="Foto de ${t.toLowerCase()}"></div><div class="cap"><b>${t}</b><div class="m mono xs">${fmt(f.at)}</div></div></div>`).join("")}</div>` : ""}
+${cancelavel ? `<button class="btn danger sm mt" onclick="A.cancelar('${x.id}')">Cancelar solicitação</button>` : ""}</div>`
+    : ""
+}</div>`;
+    })
+    .join("");
+  return `
+<div class="card"><div class="row nw start" style="gap:14px">${avatar(u, 72)}<div class="grow"><b style="font-size:16px">${esc(u.name)}</b><p class="m xs mono trunc">${esc(u.email)}</p><p class="m xs">Matrícula ${esc(u.mat)}${u.course ? " · " + esc(u.course) : ""}</p><div class="mt2">${badge(...situacao(u))}</div></div></div>
+  <div class="g2 mt" style="grid-template-columns:1fr 1fr"><label class="btn sec sm">${ic("cam", "sm")} Alterar foto<input type="file" accept="image/jpeg,image/png" hidden onchange="trocarFoto(this)"></label><button class="btn sec sm" onclick="A.out()">${ic("out", "sm")} Sair</button></div>
+</div>
+<div class="card"><div class="row"><div><b class="s">Tema</b><p class="m xs">${document.documentElement.dataset.tema === "escuro" ? "Escuro" : "Claro"}</p></div><button class="btn sec sm" onclick="A.tema()">${ic(document.documentElement.dataset.tema === "escuro" ? "sun" : "moon", "sm")} Alternar</button></div>
+<div class="row mt"><div><b class="s">Privacidade</b><p class="m xs">Como seus dados e fotos são usados</p></div><button class="btn ghost sm" onclick="A.privacidade()">Ver aviso</button></div></div>
+
+<div class="sec-t"><h2 style="font-size:15px">Minhas penalidades</h2><span class="m xs">${ativos.length} de 3 strikes ativos</span></div>
+${banido(u) ? `<div class="panel ban"><div><b class="s">Banimento permanente</b><p class="xs" style="opacity:.7">${esc(u.ban.why || "")}</p></div></div>` : ""}
+${r && !banido(u) ? `<div class="panel rst"><div><b class="s">Restrição ativa</b><p class="xs">Reservas e empréstimos bloqueados até ${fd(r.exp)}</p></div><div style="text-align:right"><b style="font-size:20px">${diasAte(r.exp)}</b><div class="lbl" style="color:inherit">dias</div></div></div>` : ""}
+${
+  ativos.length
+    ? ativos.map((s, i) => `<div class="strike"><span class="n">${i + 1}</span><div class="grow"><p class="s b">${esc(s.why)}</p><p class="m xs mono">${fd(s.at)}${s.room ? " · sala " + esc(room(s.room).code) : ""}</p></div><div class="exp${diasAte(s.exp) <= 30 ? " soon" : ""}"><b class="xs">${diasAte(s.exp)} dias</b><div class="m xs mono">expira ${fd(s.exp)}</div></div></div>`).join("")
+    : `<div class="note ok">${ic("check", "sm")}<div>Nenhum strike ativo. Continue assim!</div></div>`
+}
+${antigos.length ? `<p class="m xs mt2">${antigos.length} strike(s) expirado(s) ou removido(s) no histórico.</p>` : ""}
+
+<form class="card mt" onsubmit="A.senha(event)" novalidate>
+  <h3>Alterar senha</h3>
+  <div class="field"><label class="lbl" for="sa">Senha atual</label><input id="sa" type="password" name="atual" autocomplete="current-password" required></div>
+  <div class="field"><label class="lbl" for="sn">Nova senha</label><input id="sn" type="password" name="nova" placeholder="Mínimo de 8 caracteres" autocomplete="new-password" required></div>
+  <div class="field"><label class="lbl" for="sc">Confirmar nova senha</label><input id="sc" type="password" name="conf" autocomplete="new-password" required></div>
+  <div class="err-msg" id="m" role="alert"></div><p class="s" id="ok" style="color:var(--g)"></p>
+  <button class="btn block" style="margin-top:12px">Salvar nova senha</button>
+</form>
+
+<div class="sec-t"><h2 style="font-size:15px">Meu histórico</h2><span class="m xs">${meus.length} registro(s)</span></div>
+<div class="chips">${[
+    ["todos", "Todos"],
+    ["and", "Em andamento"],
+    ["conc", "Concluídos"],
+    ["out", "Recusados/cancelados"],
+  ]
+    .map(([k, t]) => `<button class="chip${CT.f === k ? " on" : ""}" onclick="A.ctFiltro('${k}')">${t}</button>`)
+    .join("")}</div>
+${historico || vazio("Nenhum registro nesta categoria.", "hist")}`;
 };
 
-// Próximo pop-up a mostrar para o aluno logado (ou null).
-function proximoAviso() {
-  const u = me();
-  if (!u || u.role !== "al") return null;
-  if (envioPendente) return { html: "<b>Solicitação enviada, esperando confirmação.</b>" };
-  const x = db.reqs.find((r) => r.user === u.id && r.aviso);
-  if (!x) return null;
-  const resumo = `${tipoPedido(x)} · sala ${esc(room(x.room).code)}${x.type === "reserva" ? " · " + quando(x) : ""}`;
-  if (x.aviso === "aprovada")
-    return { html: `<b>Solicitação aprovada</b><div class="m">${resumo}</div><div>Abra a aba Sessão para retirar a chave e enviar a foto da sala.</div>` };
-  return { html: `<b>Solicitação recusada</b><div class="m">${resumo}</div><div class="err">Justificativa: ${esc(x.just || "não informada")}</div>` };
+// ---------------------------------------------------------------------------
+// Central de avisos (RF14)
+// ---------------------------------------------------------------------------
+
+let marcarLidos = false;
+V.avisos = (u) => {
+  const l = (db.notes || []).filter((n) => n.u === u.id).sort((a, b) => b.at - a.at);
+  marcarLidos = true;
+  return l.length
+    ? `<p class="m xs mb">Pedidos aprovados ou recusados, transferências, lembretes de foto e penalidades.</p>${l
+        .map((n) => `<div class="notif${n.read ? "" : " new"}"><span class="box">${ic(n.ic || "bell", "sm")}</span><div class="grow"><p class="s">${esc(n.t)}</p><p class="m xs mono">${fmt(n.at)}</p></div>${n.read ? "" : `<span class="dot d-blue" aria-label="não lido"></span>`}</div>`)
+        .join("")}`
+    : vazio("Você não tem avisos.", "bell");
+};
+
+// ---------------------------------------------------------------------------
+// Depois de cada desenho
+// ---------------------------------------------------------------------------
+
+function depoisDeDesenhar() {
+  // Câmera: reconecta o vídeo ao fluxo após redesenhar
+  const v = $("#v");
+  if (v && stream && !v.srcObject) v.srcObject = stream;
+  // QR Code da transferência
+  const q = $("#qr");
+  if (q && q.dataset.tk && !q.childElementCount) {
+    try {
+      new QRCode(q, { text: q.dataset.tk, width: 180, height: 180 });
+    } catch (e) {
+      q.innerHTML = `<p class="m xs" style="width:180px;padding:20px 0">QR indisponível sem internet. Use o código abaixo.</p>`;
+    }
+  }
+  // Avisos exibidos passam a contar como lidos
+  if (marcarLidos) {
+    marcarLidos = false;
+    const u = me();
+    const novos = (db.notes || []).filter((n) => u && n.u === u.id && !n.read);
+    if (novos.length) {
+      novos.forEach((n) => (n.read = true));
+      api("POST", "/api/notificacoes/lidas", {}).catch(() => {});
+    }
+  }
 }
 
-function fecharAviso() {
-  if (envioPendente) envioPendente = false;
-  else {
-    const x = db.reqs.find((r) => r.user === db.me && r.aviso);
-    if (x) delete x.aviso;
-    save();
+// Atualização automática: busca o estado no servidor a cada 20 s
+// (prazos, lembretes, aprovações e transferências feitas por outras pessoas)
+setInterval(async () => {
+  if (!db.me || document.hidden) return;
+  try {
+    await carregar();
+  } catch (e) {
+    return;
+  }
+  const campo = document.activeElement;
+  if (modal || (campo && /INPUT|TEXTAREA|SELECT/.test(campo.tagName))) return;
+  R();
+}, 20000);
+
+// Início: trata links recebidos por e-mail (?confirmar=... e ?redefinir=...) e carrega os dados
+async function iniciar() {
+  const p = new URLSearchParams(location.search);
+  if (p.has("confirmar") || p.has("redefinir")) history.replaceState(null, "", location.pathname);
+  if (p.get("confirmar")) {
+    try {
+      const r = await api("POST", "/api/auth/confirmar", { token: p.get("confirmar") });
+      pendEmail = r.email;
+      mode = "ok";
+    } catch (e) {
+      erroLink = e.message + " Entre com seu e-mail e senha para pedir um novo link.";
+      mode = "link";
+    }
+  } else if (p.get("redefinir")) {
+    tokenLink = p.get("redefinir");
+    mode = "nova";
+  }
+  try {
+    await carregar();
+  } catch (e) {
+    toast(e.message, true);
+  }
+  if (db.me) {
+    const u = me();
+    tab = u && u.role === "sec" ? "dash" : "home";
   }
   R();
 }
-
-// Desenha o pop-up por cima da tela atual (sem mexer no resto da interface).
-function mostrarAviso() {
-  const antigo = document.getElementById("pop");
-  if (antigo) antigo.remove();
-  const aviso = proximoAviso();
-  if (!aviso) return;
-  const pop = document.createElement("div");
-  pop.id = "pop";
-  pop.className = "ov";
-  pop.innerHTML = `<div class="card" style="text-align:center">${aviso.html}<button class="p" style="margin-top:14px" onclick="fecharAviso()">OK</button></div>`;
-  document.body.appendChild(pop);
-}
-
-// Todo redesenho passa a checar se há pop-up pendente.
-const rBase = R;
-R = function () {
-  rBase();
-  mostrarAviso();
-};
-
-// ---------------------------------------------------------------------------
-// Atualização automática (lembretes e alertas dependem do relógio)
-// ---------------------------------------------------------------------------
-
-setInterval(() => {
-  const campo = document.activeElement;
-  if (!db.me || modal || (campo && /INPUT|TEXTAREA|SELECT/.test(campo.tagName))) return;
-  if (["ses", "dev", "ale", "dash"].includes(tab)) R();
-}, 15000);
-
-R();
+iniciar();
