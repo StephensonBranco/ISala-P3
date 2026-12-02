@@ -1,0 +1,4 @@
+Link para entrar:
+1-No dispositivo com o sistema: entrar no http://localhost:3000/
+2-Em algum outro: estar na mesma rede e entrar no (endereço ipv4 do dispositivo com o sistema):3000
+

@@ -459,7 +459,7 @@ const modoFotos = (t) => `${t.ini.rot.replace(" manual", "")} → ${t.fim.rot.re
 function fotoBox(p, quemVe = true) {
   const tem = p.f && p.f.img;
   return `<div class="photo${tem || p.manual ? "" : " miss"}"><div class="im">${
-    tem ? (quemVe ? `<img src="${p.f.img}" alt="Foto de ${esc(p.rot.toLowerCase())}">` : ic("lock")) : p.manual ? `<span class="xs" style="text-align:center;padding:8px">${ic("shield")}<br>Registrada pela secretaria</span>` : `<span class="xs" style="text-align:center">${ic("alert")}<br>Não enviada</span>`
+    tem ? (quemVe ? `<img class="zoomable" src="${p.f.img}" alt="Foto de ${esc(p.rot.toLowerCase())}" title="Clique para ampliar" onclick="A.ampliar(this.src)">` : ic("lock")) : p.manual ? `<span class="xs" style="text-align:center;padding:8px">${ic("shield")}<br>Registrada pela secretaria</span>` : `<span class="xs" style="text-align:center">${ic("alert")}<br>Não enviada</span>`
   }</div><div class="cap"><b>${esc(p.rot)}</b><div class="m mono xs">${tem ? hm(p.f.at) + " · " + esc(primeiro(usr(p.de).name)) : "—"}</div></div></div>`;
 }
 const fotosFaltando = (x) => trechos(x).some((t) => (!t.ini.f && !t.ini.manual) || (!t.fim.f && !t.fim.manual && !t.atual) || (t.atual && x.ret === "pendente" && !x.pC));
@@ -524,6 +524,28 @@ V.chv = () => {
 };
 
 Object.assign(A, {
+  // Amplia uma foto em tela cheia (fora do modal, para não perder o que está aberto)
+  ampliar(src) {
+    if (!src || document.getElementById("lightbox")) return;
+    const ov = document.createElement("div");
+    ov.id = "lightbox";
+    ov.setAttribute("role", "dialog");
+    ov.setAttribute("aria-label", "Foto ampliada");
+    ov.innerHTML = `<button class="ib" aria-label="Fechar">${ic("x")}</button><img alt="Foto ampliada">`;
+    ov.querySelector("img").src = src;
+    const fecha = () => {
+      ov.remove();
+      document.removeEventListener("keydown", tecla, true);
+    };
+    const tecla = (e) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      fecha();
+    };
+    ov.addEventListener("click", fecha);
+    document.addEventListener("keydown", tecla, true);
+    document.body.appendChild(ov);
+  },
   // RF19: secretaria confirma a retirada e gera o horário exato (RF07)
   retirada(id) {
     const x = req(id),
@@ -593,7 +615,7 @@ Object.assign(A, {
   <div>${lbl("Avaliado por")}<b>${x.by ? esc(usr(x.by).name) + " · " + fmt(x.apAt) : "—"}</b></div><div>${lbl("Finalidade")}<b>${esc(x.cat || "—")}</b></div>
   <div>${lbl("Retirada")}<b>${x.out ? fmt(x.out) + (x.outBy ? " · " + esc(usr(x.outBy).name) : "") : "—"}</b></div><div>${lbl("Devolução")}<b>${x.retAt ? fmt(x.retAt) + (x.retBy ? " · " + esc(usr(x.retBy).name) : "") : "—"}</b></div>
 </div>
-<div class="field">${lbl("Justificativa")}<p class="s">${esc(x.why)}</p></div>
+<div class="field">${lbl("Justificativa")}<p class="s">${esc(x.why) || "—"}</p></div>
 ${x.just ? `<div class="field">${lbl("Justificativa da secretaria")}<p class="s">${esc(x.just)}</p></div>` : ""}
 ${x.out ? `<div class="field">${lbl("Fotos do comodato")}<div>${cadeiaFotos(x)}</div></div>` : ""}
 <div class="field">${lbl("Histórico de status")}<div class="col" style="gap:6px">${(x.log || [])
@@ -738,7 +760,7 @@ function perfilHTML() {
 ${
   aberto
     ? `<div class="body"><div class="kv"><div>${lbl("Finalidade")}<b>${esc(x.cat || "—")}</b></div><div>${lbl("Solicitado em")}<b>${fmt(x.at)}</b></div><div>${lbl("Retirada")}<b>${x.out ? fmt(x.out) : "—"}</b></div><div>${lbl("Devolução")}<b>${x.retAt ? fmt(x.retAt) : "—"}</b></div></div>
-<p class="s mt"><span class="lbl">Justificativa</span><br>${esc(x.why)}</p>${x.just ? `<p class="s mt"><span class="lbl">Secretaria</span><br>${esc(x.just)}</p>` : ""}
+<p class="s mt"><span class="lbl">Justificativa</span><br>${esc(x.why) || "—"}</p>${x.just ? `<p class="s mt"><span class="lbl">Secretaria</span><br>${esc(x.just)}</p>` : ""}
 <div class="mt">${x.out ? `${lbl("Fotografias de registro")}<div class="mt2">${cadeiaFotos(x)}</div>` : `<p class="m xs">Sem fotografias: a chave não foi retirada.</p>`}</div></div>`
     : ""
 }</div>`;

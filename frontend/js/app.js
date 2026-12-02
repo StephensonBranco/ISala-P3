@@ -848,8 +848,8 @@ ${
   livres.length
     ? `<form class="card mt" onsubmit="A.emEnviar(event)" novalidate>
   <div class="field"><label class="lbl" for="emf">Devolução prevista (hoje)</label><input id="emf" type="time" name="end" min="${hm(Date.now())}" max="${FECHA}" step="900" value="${EM.end}" onchange="EM.end=this.value"><span class="hint">Horário combinado para devolver a chave na secretaria.</span></div>
-  <div class="field"><label class="lbl" for="emc">Finalidade</label><select id="emc" onchange="EM.cat=this.value">${opts(CATEGORIAS, EM.cat)}</select></div>
-  <div class="field"><label class="lbl" for="emw">Justificativa</label><textarea id="emw" rows="3" maxlength="255" placeholder="Por que você precisa da sala agora?" oninput="EM.why=this.value">${esc(EM.why)}</textarea><span class="hint">${ic("lock", "sm")} Visível apenas para você e para a secretaria.</span></div>
+  <div class="field"><label class="lbl" for="emc">Finalidade</label><select id="emc" onchange="EM.cat=this.value;R()">${opts(CATEGORIAS, EM.cat)}</select></div>
+  ${EM.cat === "Outro" ? `<div class="field"><label class="lbl" for="emw">Justificativa</label><textarea id="emw" rows="3" maxlength="255" placeholder="Por que você precisa da sala agora?" oninput="EM.why=this.value">${esc(EM.why)}</textarea><span class="hint">${ic("lock", "sm")} Visível apenas para você e para a secretaria.</span></div>` : ""}
   <div class="err-msg" id="m" role="alert"></div>
   <button class="btn block lg${EM.room ? "" : " off"}" style="margin-top:14px">${EM.room ? `Solicitar empréstimo · ${esc(room(EM.room).code)}` : "Selecione uma sala"}</button>
 </form>`
@@ -933,9 +933,10 @@ Object.assign(A, {
     if (!ate) return err("Essa sala deixou de estar livre. Escolha outra.");
     if (!EM.end || mn(EM.end) - mn(agora) < 15) return err("A devolução prevista deve ser pelo menos 15 minutos depois de agora.");
     if (EM.end > ate) return err(`A sala ${r.code} tem reserva às ${ate}. Escolha uma devolução até ${ate}.`);
-    if (EM.why.trim().length < 5) return err("Escreva uma justificativa (mínimo de 5 caracteres).");
+    const outro = EM.cat === "Outro";
+    if (outro && EM.why.trim().length < 5) return err("Escreva uma justificativa (mínimo de 5 caracteres).");
     executar(async () => {
-      const x = await api("POST", "/api/solicitacoes", { tipo: "emprestimo", sala: r.id, fim: EM.end, finalidade: EM.cat, justificativa: EM.why.trim() });
+      const x = await api("POST", "/api/solicitacoes", { tipo: "emprestimo", sala: r.id, fim: EM.end, finalidade: EM.cat, justificativa: outro ? EM.why.trim() : "" });
       await carregar();
       EM = { room: "", end: "", cat: CATEGORIAS[0], why: "", done: String(x.id), from: null };
       R();

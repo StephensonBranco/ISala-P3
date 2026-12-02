@@ -37,7 +37,9 @@ export function rotasSolicitacoes(r) {
     const tipo = b.tipo === "emprestimo" ? "imediata" : b.tipo === "reserva" ? "agendada" : falhar(400, "Tipo de solicitação inválido.");
     const idSala = inteiro(b.sala, "Sala");
     const finalidade = CATEGORIAS.includes(b.finalidade) ? b.finalidade : "Outro";
-    const just = texto(b.justificativa, "Justificativa", { min: 5, max: 255 });
+    // Empréstimo imediato só exige justificativa quando a finalidade é "Outro"
+    const semJust = tipo === "imediata" && finalidade !== "Outro";
+    const just = semJust ? String(b.justificativa ?? "").trim().slice(0, 255) : texto(b.justificativa, "Justificativa", { min: 5, max: 255 });
     if (!HORA.test(b.fim || "")) falhar(400, "Informe o horário final.");
     return transacao(async (c) => {
       await c.query(`SELECT 1 FROM estudante WHERE id_estudante = $1 FOR UPDATE`, [u.id_estudante]); // evita pedidos duplicados simultâneos

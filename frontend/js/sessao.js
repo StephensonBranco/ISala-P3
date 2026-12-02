@@ -45,7 +45,7 @@ function pararCamera() {
   if (stream) stream.getTracks().forEach((t) => t.stop());
   stream = null;
 }
-// Abre a câmera (ou o envio de arquivo) e devolve { img, at } ao callback
+// Abre a câmera (ao vivo ou a nativa do celular) e devolve { img, at } ao callback
 function capturar(titulo, instrucao, cb) {
   fotoCb = cb;
   abrir(
@@ -54,23 +54,27 @@ function capturar(titulo, instrucao, cb) {
       "Foto panorâmica obrigatória",
       `<div class="cam col">
   <p class="s">${instrucao}</p>
-  <video id="v" autoplay playsinline muted aria-label="Visualização da câmera"></video>
+  <video id="v" autoplay playsinline muted aria-label="Visualização da câmera" style="display:none"></video>
   <div class="err-msg" id="m" role="alert"></div>
   <button class="btn lg block" id="sh" onclick="A.tirarFoto()">${ic("cam", "sm")} Tirar foto</button>
-  <label class="btn sec block">${ic("upload", "sm")} Enviar arquivo (JPG ou PNG)<input type="file" accept="image/jpeg,image/png" capture="environment" hidden onchange="A.fotoArquivo(this)"></label>
+  <input type="file" id="fi" accept="image/jpeg,image/png" capture="environment" hidden onchange="A.fotoArquivo(this)">
 </div>`,
     ),
   );
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return err("Câmera indisponível neste navegador. Envie um arquivo.");
+  // Sem câmera ao vivo (ex.: HTTP pelo IP no celular), "Tirar foto" abre a câmera nativa do aparelho
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
   navigator.mediaDevices
     .getUserMedia({ video: { facingMode: { ideal: "environment" } } })
     .then((s) => {
       if (!modal) return s.getTracks().forEach((t) => t.stop());
       stream = s;
       const v = $("#v");
-      if (v) v.srcObject = s;
+      if (v) {
+        v.srcObject = s;
+        v.style.display = "";
+      }
     })
-    .catch(() => fotoCb && err("Não foi possível abrir a câmera. Permita o acesso (exige HTTPS) ou envie um arquivo."));
+    .catch(() => {}); // sem permissão ou sem HTTPS: "Tirar foto" usa a câmera nativa
 }
 const entregarFoto = (img) => {
   const cb = fotoCb;
@@ -82,7 +86,11 @@ const entregarFoto = (img) => {
 Object.assign(A, {
   tirarFoto() {
     const v = $("#v");
-    if (!stream || !v || !v.videoWidth) return err("A câmera ainda não está pronta.");
+    if (!stream) {
+      const fi = $("#fi");
+      return fi && fi.click();
+    }
+    if (!v || !v.videoWidth) return err("A câmera ainda não está pronta.");
     const c = document.createElement("canvas"),
       k = Math.min(1, 1024 / Math.max(v.videoWidth, v.videoHeight));
     c.width = Math.round(v.videoWidth * k);
@@ -331,8 +339,8 @@ function cartaoSessao(x, u) {
     <div style="text-align:right">${lbl("devolução combinada")}<p class="b${resta < 15 ? " warn" : ""}">${x.end} · ${resta >= 0 ? "faltam " + duracao(resta) : "há " + duracao(-resta)}</p></div>
   </div>
 </div>
-<div class="col mt">${foto}${acoes}
-<div class="note warn">${ic("clock", "sm")}<div><b>Lembrete de devolução</b><br>Devolva a chave até ${x.end}. Se a devolução não for registrada em até 2h após esse horário, a secretaria é alertada.</div></div></div>`;
+<div class="col mt">${foto}${acoes}${x.type === "reserva" ? `
+<div class="note warn">${ic("clock", "sm")}<div><b>Lembrete de devolução</b><br>Devolva a chave até ${x.end}. Se a devolução não for registrada em até 2h após esse horário, a secretaria é alertada.</div></div>` : ""}</div>`;
 }
 
 V.ses = (u) => {

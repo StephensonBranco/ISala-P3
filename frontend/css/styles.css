@@ -488,3 +488,9 @@ button.stat:hover { border-color: var(--b2); }
 .slot .b.ev-res, .wk .ev.ev-res { box-shadow: inset 3px 0 0 #3a6fd0; }
 .slot .b.ev-emp, .wk .ev.ev-emp { box-shadow: inset 3px 0 0 #d93a3a; }
 .slot .b.ev-uso, .wk .ev.ev-uso { box-shadow: inset 3px 0 0 #e19a1d; }
+
+/* Foto ampliada (secretaria) */
+img.zoomable { cursor: zoom-in; }
+#lightbox { position: fixed; inset: 0; z-index: 9999; background: rgba(0, 0, 0, 0.88); display: grid; place-items: center; padding: 16px; cursor: zoom-out; }
+#lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+#lightbox .ib { position: absolute; top: 12px; right: 12px; background: var(--c); }
