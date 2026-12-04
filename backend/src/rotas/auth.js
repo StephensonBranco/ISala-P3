@@ -9,14 +9,18 @@ const EMAIL_IC = /^[^\s@]+@ic\.ufal\.br$/;
 const CURSOS = ["Ciência da Computação", "Engenharia de Computação", "Pós-graduação em Informática", "Outro"];
 
 // Cria um token de e-mail (o banco guarda só o hash) e envia o link
-async function enviarLink(c, idUsuario, email, tipo) {
+async function enviarLink(c, ctx, idUsuario, email, tipo) {
   const t = tokenAleatorio();
   await c.query(`UPDATE token_email SET usado_em = now() WHERE id_usuario = $1 AND tipo = $2 AND usado_em IS NULL`, [idUsuario, tipo]);
   await c.query(
     `INSERT INTO token_email (id_usuario, tipo, hash_token, expira_em) VALUES ($1, $2, $3, now() + make_interval(hours => $4))`,
     [idUsuario, tipo, sha256(t), REGRAS.validadeLinkHoras],
   );
-  const link = `${config.appUrl}/?${tipo === "confirmacao" ? "confirmar" : "redefinir"}=${t}`;
+  // Sem servidor de e-mail (testes), o link usa o endereço pelo qual a pessoa acessou o sistema
+  // (ex.: o IP do computador no celular), pois "localhost" no celular aponta para o próprio celular.
+  const host = ctx?.req?.headers?.host;
+  const base = emailEmModoDev() && host ? `${ctx.req.headers["x-forwarded-proto"] === "https" ? "https" : "http"}://${host}` : config.appUrl;
+  const link = `${base}/?${tipo === "confirmacao" ? "confirmar" : "redefinir"}=${t}`;
   const assunto = tipo === "confirmacao" ? "iSala · confirme seu e-mail institucional" : "iSala · redefinição de senha";
   const corpo =
     tipo === "confirmacao"
@@ -54,7 +58,7 @@ export function rotasAuth(r) {
       const linkDev = await transacao(async (c) => {
         const u = await linha(c, `INSERT INTO conta_usuario (email, hash_senha, perfil) VALUES ($1, $2, 'student') RETURNING id_usuario`, [email, hash]);
         await c.query(`INSERT INTO estudante (id_usuario, numero_matricula, nome_completo, curso, foto_perfil) VALUES ($1, $2, $3, $4, $5)`, [u.id_usuario, mat, nome, curso, foto]);
-        return enviarLink(c, u.id_usuario, email, "confirmacao");
+        return enviarLink(c, ctx, u.id_usuario, email, "confirmacao");
       });
       ctx.status = 201;
       return { ok: true, email, linkDev };
@@ -78,7 +82,7 @@ export function rotasAuth(r) {
     const linkDev = await transacao(async (c) => {
       const u = await linha(c, `SELECT id_usuario, email_confirmado FROM conta_usuario WHERE email = $1`, [email]);
       if (!u || u.email_confirmado) return undefined; // resposta igual para não revelar contas
-      return enviarLink(c, u.id_usuario, email, "confirmacao");
+      return enviarLink(c, ctx, u.id_usuario, email, "confirmacao");
     });
     return { ok: true, linkDev };
   });
@@ -104,7 +108,7 @@ export function rotasAuth(r) {
     if (!EMAIL_IC.test(email)) falhar(400, "Use um e-mail institucional válido, com final @ic.ufal.br.");
     const linkDev = await transacao(async (c) => {
       const u = await linha(c, `SELECT id_usuario FROM conta_usuario WHERE email = $1 AND ativo`, [email]);
-      return u ? enviarLink(c, u.id_usuario, email, "redefinicao") : undefined;
+      return u ? enviarLink(c, ctx, u.id_usuario, email, "redefinicao") : undefined;
     });
     return { ok: true, linkDev }; // mesma resposta exista ou não a conta
   });

@@ -247,12 +247,24 @@ Object.assign(A, {
       M(
         "Ler QR Code",
         "Aponte a câmera para o código na tela de quem vai transferir a chave.",
-        `<div class="cam"><video id="v" autoplay playsinline muted aria-label="Visualização da câmera"></video><div class="err-msg" id="m" role="alert"></div></div>`,
+        `<div class="cam"><video id="v" autoplay playsinline muted aria-label="Visualização da câmera" style="display:none"></video><div class="err-msg" id="m" role="alert"></div>
+  <button class="btn sec block" onclick="$('#qf').click()">${ic("cam", "sm")} Fotografar o QR Code</button>
+  <input type="file" id="qf" accept="image/*" capture="environment" hidden onchange="A.qrArquivo(this)"></div>`,
       ),
     );
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return err("Câmera indisponível. Digite o código.");
-    navigator.mediaDevices
-      .getUserMedia({ video: { facingMode: { ideal: "environment" } } })
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      return err(
+        window.isSecureContext === false
+          ? "O navegador só libera a câmera ao vivo em HTTPS ou localhost. Use o botão abaixo para fotografar o QR Code ou digite o código."
+          : "Câmera indisponível neste navegador. Use o botão abaixo para fotografar o QR Code ou digite o código.",
+      );
+    const pedir = () =>
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } } }).catch((e) => {
+        // restrições não atendidas pelo aparelho: tenta qualquer câmera
+        if (e && (e.name === "OverconstrainedError" || e.name === "NotFoundError")) return navigator.mediaDevices.getUserMedia({ video: true });
+        throw e;
+      });
+    pedir()
       .then((s) => {
         stream = s;
         const canvas = document.createElement("canvas"),
@@ -260,7 +272,10 @@ Object.assign(A, {
         const varrer = () => {
           const video = $("#v");
           if (!stream || !video) return;
-          if (!video.srcObject) video.srcObject = stream;
+          if (!video.srcObject) {
+            video.srcObject = stream;
+            video.style.display = "";
+          }
           if (video.readyState === video.HAVE_ENOUGH_DATA) {
             canvas.width = video.videoWidth;
             canvas.height = video.videoHeight;
@@ -278,7 +293,50 @@ Object.assign(A, {
         };
         varrer();
       })
-      .catch(() => err("Não foi possível abrir a câmera. Permita o acesso (exige HTTPS) ou digite o código."));
+      .catch((e) => {
+        const n = e && e.name;
+        err(
+          n === "NotAllowedError" || n === "SecurityError"
+            ? "A permissão da câmera foi negada. Libere a câmera para este site (ícone de cadeado ao lado do endereço) ou fotografe o QR Code pelo botão abaixo."
+            : n === "NotReadableError"
+              ? "A câmera está sendo usada por outro aplicativo. Feche-o e tente de novo, ou fotografe o QR Code pelo botão abaixo."
+              : n === "NotFoundError"
+                ? "Nenhuma câmera encontrada. Fotografe o QR Code pelo botão abaixo ou digite o código."
+                : "Não foi possível abrir a câmera. Fotografe o QR Code pelo botão abaixo ou digite o código.",
+        );
+      });
+  },
+  // Lê o QR Code a partir de uma foto tirada com a câmera nativa (funciona sem HTTPS)
+  qrArquivo(inp) {
+    const f = inp.files && inp.files[0];
+    inp.value = "";
+    if (!f) return;
+    const url = URL.createObjectURL(f),
+      im = new Image();
+    im.onload = () => {
+      const max = 1600,
+        k = Math.min(1, max / Math.max(im.width, im.height)),
+        canvas = document.createElement("canvas");
+      canvas.width = Math.round(im.width * k);
+      canvas.height = Math.round(im.height * k);
+      const cx = canvas.getContext("2d", { willReadFrequently: true });
+      cx.drawImage(im, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      const d = cx.getImageData(0, 0, canvas.width, canvas.height),
+        lido = jsQR(d.data, d.width, d.height);
+      if (lido && lido.data) {
+        pararCamera();
+        modal = null;
+        R();
+        return A.codigo(lido.data);
+      }
+      err("Não encontrei um QR Code na foto. Chegue mais perto, com boa luz, e tente de novo.");
+    };
+    im.onerror = () => {
+      URL.revokeObjectURL(url);
+      err("Não foi possível ler a foto. Tente de novo.");
+    };
+    im.src = url;
   },
   // RF13: cancelamento de pedido pendente ou de reserva aprovada antes da retirada
   cancelar(id) {
